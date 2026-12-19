@@ -79,3 +79,25 @@ def test_dump_and_load_keep_access():
     assert st2.last_charge[7] == "ch-b"
     st2.process_payment(7, "buy:m3", 380, "ch-b", now)   # повтор чека после перезапуска
     assert st2.members[7].until == st.members[7].until
+
+
+def test_trial_expires_after_minutes():
+    from datetime import datetime, timedelta
+    from stars_core import Store
+    now = datetime(2026, 12, 19, 12, 0)
+    st = Store()
+    st.grant_trial(5, 3, now)
+    assert st.can_join(5, now + timedelta(minutes=2))
+    assert st.expired(now + timedelta(minutes=2)) == []
+    assert st.expired(now + timedelta(minutes=3)) == [5]
+
+
+def test_test_price():
+    import stars_core
+    old = dict(stars_core.PRODUCTS)
+    try:
+        stars_core.set_test_price(1)
+        st = stars_core.Store()
+        st.check_checkout("buy:m3", 1)
+    finally:
+        stars_core.PRODUCTS.clear(); stars_core.PRODUCTS.update(old)

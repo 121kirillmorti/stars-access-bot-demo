@@ -6,7 +6,7 @@
 - После оплаты бот делает личную ссылку с заявкой на вступление. Когда по ней приходит заявка,
   бот одобряет её только если заявку подал тот, кто оплатил. Пересланная другу ссылка не сработает.
 - Оплата встроенная: Telegram Stars (валюта XTR), без сторонних платёжек.
-- Раз в час бот убирает из канала тех, у кого закончилась подписка.
+- Каждые 30 секунд бот убирает из канала тех, у кого закончилась подписка.
 
 Запуск: заполнить .env (BOT_TOKEN, CHANNEL_ID), затем `python bot_telegram.py`.
 """
@@ -21,7 +21,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import (CallbackQuery, ChatJoinRequest, InlineKeyboardButton,
                            InlineKeyboardMarkup, LabeledPrice, Message, PreCheckoutQuery)
 
-from stars_core import PRODUCTS, PaymentError, Store
+from stars_core import PRODUCTS, PaymentError, Store, set_test_price
 
 HERE = Path(__file__).parent
 
@@ -39,6 +39,10 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = int(os.environ["CHANNEL_ID"])
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))   # кто может делать возврат звёзд
 STATE = HERE / "state.json"
+TEST_PRICE = int(os.environ.get("TEST_PRICE", "0"))      # 1 = все тарифы по 1 звезде
+TRIAL_MINUTES = int(os.environ.get("TRIAL_MINUTES", "3"))  # бесплатный тест для админа
+if TEST_PRICE:
+    set_test_price(TEST_PRICE)
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -49,11 +53,14 @@ def save() -> None:
     STATE.write_text(store.dump())
 
 
-def tariffs_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+def tariffs_kb(user_id: int = 0) -> InlineKeyboardMarkup:
+    rows = [
         [InlineKeyboardButton(text=f"{p.days} дней · {p.stars} ⭐", callback_data=f"buy:{p.code}")]
         for p in PRODUCTS.values()
-    ])
+    ]
+    if ADMIN_ID and user_id == ADMIN_ID:
+        rows.append([InlineKeyboardButton(text=f"🧪 Тест бесплатно на {TRIAL_MINUTES} мин", callback_data="trial")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def send_invoice(chat_id: int, code: str):
@@ -78,7 +85,7 @@ async def start(m: Message):
         "Это вход в приватный канал «Закрытый клуб».\n"
         "Оплата звёздами Telegram, доступ откроется сразу после оплаты.\n\n"
         "Выберите срок:",
-        reply_markup=tariffs_kb(),
+        reply_markup=tariffs_kb(m.from_user.id),
     )
 
 
@@ -88,6 +95,26 @@ async def buy(cq: CallbackQuery):
     if code in PRODUCTS:
         await send_invoice(cq.from_user.id, code)
     await cq.answer()
+
+
+@dp.callback_query(F.data == "trial")
+async def trial(cq: CallbackQuery):
+    if not ADMIN_ID or cq.from_user.id != ADMIN_ID:
+        return await cq.answer("Недоступно", show_alert=True)
+    access = store.grant_trial(cq.from_user.id, TRIAL_MINUTES, datetime.now())
+    save()
+    await cq.answer()
+    await send_join_link(cq.from_user.id, f"Тестовый доступ до {access.until:%H:%M}. Потом бот уберёт вас из канала.")
+
+
+async def send_join_link(uid: int, text: str):
+    link = await bot.create_chat_invite_link(
+        CHANNEL_ID,
+        creates_join_request=True,                        # вход только через одобрение ботом
+        expire_date=datetime.now() + timedelta(days=2),
+        name=f"u{uid}",
+    )
+    await bot.send_message(uid, f"{text}\n\nНажмите, чтобы войти в канал:\n{link.invite_link}\n\nСсылка личная: бот впустит только вас.")
 
 
 @dp.pre_checkout_query()
@@ -107,17 +134,7 @@ async def paid(m: Message):
         sp.telegram_payment_charge_id, datetime.now(),
     )
     save()
-    link = await bot.create_chat_invite_link(
-        CHANNEL_ID,
-        creates_join_request=True,                        # вход только через одобрение ботом
-        expire_date=datetime.now() + timedelta(days=2),
-        name=f"u{m.from_user.id}",
-    )
-    await m.answer(
-        f"Оплата прошла, доступ до {access.until:%d.%m.%Y}.\n\n"
-        f"Нажмите, чтобы войти в канал:\n{link.invite_link}\n\n"
-        "Ссылка личная: бот впустит только вас."
-    )
+    await send_join_link(m.from_user.id, f"Оплата прошла, доступ до {access.until:%d.%m.%Y %H:%M}.")
 
 
 @dp.chat_join_request(F.chat.id == CHANNEL_ID)
@@ -179,7 +196,7 @@ async def expiry_loop():
                 await bot.send_message(uid, "Подписка закончилась. Продлить:", reply_markup=tariffs_kb())
             except Exception:
                 pass
-        await asyncio.sleep(3600)
+        await asyncio.sleep(30)   # проверка раз в 30 секунд, чтобы тест на минуты работал точно
 
 
 async def main():

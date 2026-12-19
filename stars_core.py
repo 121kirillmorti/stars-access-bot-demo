@@ -27,6 +27,12 @@ PRODUCTS = {
 }
 
 
+def set_test_price(stars: int) -> None:
+    """Тестовый режим: все тарифы стоят указанное число звёзд."""
+    for code, p in list(PRODUCTS.items()):
+        PRODUCTS[code] = Product(p.code, p.title, stars=stars, days=p.days)
+
+
 @dataclass
 class Access:
     user_id: int
@@ -79,6 +85,12 @@ class Store:
     def refund(self, user_id: int) -> None:
         """Возврат звёзд: доступ сразу отзывается."""
         self.members.pop(user_id, None)
+
+    def grant_trial(self, user_id: int, minutes: int, now: datetime) -> Access:
+        """Бесплатный тестовый доступ на несколько минут (только для админа)."""
+        access = Access(user_id, now + timedelta(minutes=minutes))
+        self.members[user_id] = access
+        return access
 
     def can_join(self, requester_id: int, now: datetime) -> bool:
         """Заявку в канал одобряем только тому, кто сам оплатил и у кого доступ активен."""

@@ -41,6 +41,11 @@ ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))   # кто может делат
 STATE = HERE / "state.json"
 TEST_PRICE = int(os.environ.get("TEST_PRICE", "0"))      # 1 = все тарифы по 1 звезде
 TRIAL_MINUTES = int(os.environ.get("TRIAL_MINUTES", "3"))  # бесплатный тест для админа
+TRIAL_FOR_ALL = os.environ.get("TRIAL_FOR_ALL") == "1"     # тест доступен всем (временно)
+
+
+def trial_allowed(uid: int) -> bool:
+    return TRIAL_FOR_ALL or (ADMIN_ID and uid == ADMIN_ID)
 if TEST_PRICE:
     set_test_price(TEST_PRICE)
 
@@ -58,7 +63,7 @@ def tariffs_kb(user_id: int = 0) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=f"{p.days} дней · {p.stars} ⭐", callback_data=f"buy:{p.code}")]
         for p in PRODUCTS.values()
     ]
-    if ADMIN_ID and user_id == ADMIN_ID:
+    if trial_allowed(user_id):
         rows.append([InlineKeyboardButton(text=f"🧪 Тест бесплатно на {TRIAL_MINUTES} мин", callback_data="trial")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -99,7 +104,7 @@ async def buy(cq: CallbackQuery):
 
 @dp.callback_query(F.data == "trial")
 async def trial(cq: CallbackQuery):
-    if not ADMIN_ID or cq.from_user.id != ADMIN_ID:
+    if not trial_allowed(cq.from_user.id):
         return await cq.answer("Недоступно", show_alert=True)
     access = store.grant_trial(cq.from_user.id, TRIAL_MINUTES, datetime.now())
     save()
@@ -144,7 +149,7 @@ async def join_request(r: ChatJoinRequest):
     else:
         await r.decline()
         try:
-            await bot.send_message(r.from_user.id, "Доступа нет. Оплатите подписку:", reply_markup=tariffs_kb())
+            await bot.send_message(r.from_user.id, "Доступа нет. Оплатите подписку:", reply_markup=tariffs_kb(r.from_user.id))
         except Exception:
             pass
 
@@ -155,7 +160,7 @@ async def status(m: Message):
     if a and a.until > datetime.now():
         await m.answer(f"Подписка активна до {a.until:%d.%m.%Y %H:%M}.")
     else:
-        await m.answer("Подписки нет.", reply_markup=tariffs_kb())
+        await m.answer("Подписки нет.", reply_markup=tariffs_kb(m.from_user.id))
 
 
 @dp.message(Command("refund"))
@@ -193,7 +198,7 @@ async def expiry_loop():
         for uid in gone:
             await kick(uid)
             try:
-                await bot.send_message(uid, "Подписка закончилась. Продлить:", reply_markup=tariffs_kb())
+                await bot.send_message(uid, "Подписка закончилась. Продлить:", reply_markup=tariffs_kb(uid))
             except Exception:
                 pass
         await asyncio.sleep(30)   # проверка раз в 30 секунд, чтобы тест на минуты работал точно

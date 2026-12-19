@@ -4,6 +4,7 @@
 Бот вызывает process_payment() после successful_payment, а expired() отдаёт
 тех, у кого подписка закончилась, чтобы бот удалил их из канала.
 """
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -36,6 +37,7 @@ class Access:
 class Store:
     members: dict[int, Access] = field(default_factory=dict)
     charges: set[str] = field(default_factory=set)   # уже обработанные платежи
+    last_charge: dict[int, str] = field(default_factory=dict)  # для возврата звёзд
 
     def product_from_payload(self, payload: str) -> Product:
         if not payload.startswith("buy:") or payload[4:] not in PRODUCTS:
@@ -56,6 +58,7 @@ class Store:
         if charge_id in self.charges:
             return self.members[user_id]
         self.charges.add(charge_id)
+        self.last_charge[user_id] = charge_id
         current = self.members.get(user_id)
         start = current.until if current and current.until > now else now
         access = Access(user_id, start + timedelta(days=product.days))
@@ -76,3 +79,24 @@ class Store:
     def refund(self, user_id: int) -> None:
         """Возврат звёзд: доступ сразу отзывается."""
         self.members.pop(user_id, None)
+
+    def can_join(self, requester_id: int, now: datetime) -> bool:
+        """Заявку в канал одобряем только тому, кто сам оплатил и у кого доступ активен."""
+        return self.is_active(requester_id, now)
+
+    # --- сохранение между перезапусками ---
+    def dump(self) -> str:
+        return json.dumps({
+            "members": {str(u): a.until.isoformat() for u, a in self.members.items()},
+            "charges": sorted(self.charges),
+            "last_charge": {str(u): c for u, c in self.last_charge.items()},
+        }, ensure_ascii=False)
+
+    @classmethod
+    def load(cls, raw: str) -> "Store":
+        d = json.loads(raw)
+        st = cls()
+        st.members = {int(u): Access(int(u), datetime.fromisoformat(t)) for u, t in d.get("members", {}).items()}
+        st.charges = set(d.get("charges", []))
+        st.last_charge = {int(u): c for u, c in d.get("last_charge", {}).items()}
+        return st

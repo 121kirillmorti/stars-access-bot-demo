@@ -56,3 +56,26 @@ def test_refund_revokes_access():
     s.process_payment(1, "buy:m1", 150, "ch1", NOW)
     s.refund(1)
     assert not s.is_active(1, NOW)
+
+
+def test_only_payer_can_join():
+    from datetime import datetime
+    from stars_core import Store
+    now = datetime(2026, 12, 19, 12, 0)
+    st = Store()
+    st.process_payment(1, "buy:m1", 150, "ch-a", now)
+    assert st.can_join(1, now)
+    assert not st.can_join(2, now)          # друг по пересланной ссылке не войдёт
+
+
+def test_dump_and_load_keep_access():
+    from datetime import datetime
+    from stars_core import Store
+    now = datetime(2026, 12, 19, 12, 0)
+    st = Store()
+    st.process_payment(7, "buy:m3", 380, "ch-b", now)
+    st2 = Store.load(st.dump())
+    assert st2.is_active(7, now)
+    assert st2.last_charge[7] == "ch-b"
+    st2.process_payment(7, "buy:m3", 380, "ch-b", now)   # повтор чека после перезапуска
+    assert st2.members[7].until == st.members[7].until

@@ -40,12 +40,16 @@ CHANNEL_ID = int(os.environ["CHANNEL_ID"])
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))   # кто может делать возврат звёзд
 STATE = HERE / "state.json"
 TEST_PRICE = int(os.environ.get("TEST_PRICE", "0"))      # 1 = все тарифы по 1 звезде
-TRIAL_MINUTES = int(os.environ.get("TRIAL_MINUTES", "3"))  # бесплатный тест для админа
+TRIAL_MINUTES = int(os.environ.get("TRIAL_MINUTES", "0"))  # >0 включает бесплатный тест для админа
 TRIAL_FOR_ALL = os.environ.get("TRIAL_FOR_ALL") == "1"     # тест доступен всем (временно)
 
 
 def trial_allowed(uid: int) -> bool:
-    return TRIAL_FOR_ALL or (ADMIN_ID and uid == ADMIN_ID)
+    if TRIAL_MINUTES <= 0:
+        return False
+    return TRIAL_FOR_ALL or bool(ADMIN_ID and uid == ADMIN_ID)
+
+
 if TEST_PRICE:
     set_test_price(TEST_PRICE)
 

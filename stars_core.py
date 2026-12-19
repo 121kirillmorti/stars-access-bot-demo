@@ -1,0 +1,78 @@
+"""Логика доступа за Telegram Stars, без привязки к Telegram.
+
+Оплата идёт в звёздах (валюта XTR), поэтому провайдер платежей не нужен.
+Бот вызывает process_payment() после successful_payment, а expired() отдаёт
+тех, у кого подписка закончилась, чтобы бот удалил их из канала.
+"""
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+
+class PaymentError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Product:
+    code: str
+    title: str
+    stars: int
+    days: int
+
+
+PRODUCTS = {
+    "m1": Product("m1", "Доступ в закрытый канал на 1 месяц", stars=150, days=30),
+    "m3": Product("m3", "Доступ в закрытый канал на 3 месяца", stars=380, days=90),
+}
+
+
+@dataclass
+class Access:
+    user_id: int
+    until: datetime
+
+
+@dataclass
+class Store:
+    members: dict[int, Access] = field(default_factory=dict)
+    charges: set[str] = field(default_factory=set)   # уже обработанные платежи
+
+    def product_from_payload(self, payload: str) -> Product:
+        if not payload.startswith("buy:") or payload[4:] not in PRODUCTS:
+            raise PaymentError("Неизвестный товар")
+        return PRODUCTS[payload[4:]]
+
+    def check_checkout(self, payload: str, total_amount: int) -> Product:
+        """Проверка перед списанием: товар существует и сумма совпадает."""
+        product = self.product_from_payload(payload)
+        if total_amount != product.stars:
+            raise PaymentError("Сумма не совпадает с ценой товара")
+        return product
+
+    def process_payment(self, user_id: int, payload: str, total_amount: int,
+                        charge_id: str, now: datetime) -> Access:
+        """Выдаёт или продлевает доступ. Повторный charge_id не даёт доступа второй раз."""
+        product = self.check_checkout(payload, total_amount)
+        if charge_id in self.charges:
+            return self.members[user_id]
+        self.charges.add(charge_id)
+        current = self.members.get(user_id)
+        start = current.until if current and current.until > now else now
+        access = Access(user_id, start + timedelta(days=product.days))
+        self.members[user_id] = access
+        return access
+
+    def is_active(self, user_id: int, now: datetime) -> bool:
+        access = self.members.get(user_id)
+        return bool(access and access.until > now)
+
+    def expired(self, now: datetime) -> list[int]:
+        """Возвращает пользователей с истёкшей подпиской и удаляет их из учёта (один раз)."""
+        gone = [uid for uid, a in self.members.items() if a.until <= now]
+        for uid in gone:
+            del self.members[uid]
+        return gone
+
+    def refund(self, user_id: int) -> None:
+        """Возврат звёзд: доступ сразу отзывается."""
+        self.members.pop(user_id, None)
